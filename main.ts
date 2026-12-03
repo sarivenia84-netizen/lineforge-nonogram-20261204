@@ -1,7 +1,7 @@
-// LINEFORGE — deterministic nonogram solver for make.fun nonogram-solver-01-run-20261202.
-// Algorithm: complete line solver (bit-parallel over BigInt masks, arc-consistent) +
-// propagation queue + full two-sided probing (trail/undo, probe-info stamps, line cache)
-// + DFS with probing at every node (port of the FastNonogramSolver DFS engine, MIT).
+// LINEFORGE solves make.fun nonograms with a complete bit-parallel line solver.
+// It uses probing DFS with per-node re-probing and deterministic operation budgets.
+// Propagation uses a queue and two-sided probing (trail/undo, probe-info stamps, line cache).
+// DFS probes at every node (port of the FastNonogramSolver DFS engine, MIT).
 // Work is budgeted by counted operations only (never the clock), so two runs produce
 // byte-identical output: a puzzle whose budget runs out is answered with its partial grid.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -161,9 +161,9 @@ class Engine {
       this.known += pc(nb) + pc(nw);
       const H = this.H;
       if (l < H) {
-        const r = l;
-        let x = nb; while (x) { const bit = x & -x; const c = ctz(bit); this.save(H + c); this.b[H + c] |= 1n << BigInt(r); this.push(H + c); x ^= bit; }
-        x = nw; while (x) { const bit = x & -x; const c = ctz(bit); this.save(H + c); this.w[H + c] |= 1n << BigInt(r); this.push(H + c); x ^= bit; }
+        const row = l;
+        let x = nb; while (x) { const bit = x & -x; const c = ctz(bit); this.save(H + c); this.b[H + c] |= 1n << BigInt(row); this.push(H + c); x ^= bit; }
+        x = nw; while (x) { const bit = x & -x; const c = ctz(bit); this.save(H + c); this.w[H + c] |= 1n << BigInt(row); this.push(H + c); x ^= bit; }
       } else {
         const c = l - H;
         let x = nb; while (x) { const bit = x & -x; const r2 = ctz(bit); this.save(r2); this.b[r2] |= 1n << BigInt(c); this.push(r2); x ^= bit; }
@@ -288,6 +288,7 @@ class Engine {
       if ((this.w[r] >> BigInt(c)) & 1n) continue;
       const pi = this.pinfo[r * W + c];
       const a = pi.gainB, b = pi.gainW;
+      // LalaFrogKK heuristic: minimum gain plus 1.85 times the log of the gain difference.
       const score = Math.min(a, b) + 1.85 * Math.log(1 + Math.abs(a - b));
       if (score > bestScore) { bestScore = score; best = r * W + c; }
     }
@@ -350,17 +351,18 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 // Deterministic operation budgets (never the wall clock): small puzzles finish
 // quickly; larger ones get progressively smaller shares of the set's wall budget.
 // One deterministic operation pool shared by the whole set: every line-solver
-// call anywhere counts against POOL_LINES, so the run's total work is bounded
+// call anywhere counts against WORK_POOL_LINES, so the run's total work is bounded
 // no matter which puzzles turn out hard. Shares are consumed smallest-first.
-const POOL_LINES = 150000;
-const NODE_CAP = 1500;
+const WORK_POOL_LINES = 150000;
+const DFS_NODE_CAP = 1500;
+// Budgets count operations rather than elapsed time.
 function budgetFor(area, poolLeft) {
   let share;
   if (area <= 900) share = 40000;
   else if (area <= 2100) share = 50000;
   else share = 8000;
   const lines = Math.min(share, poolLeft);
-  return { lines: Math.max(lines, 0), nodes: NODE_CAP };
+  return { lines: Math.max(lines, 0), nodes: DFS_NODE_CAP };
 }
 const ids = readdirSync(I).sort();
 const puzzles = ids.map(id => {
@@ -373,7 +375,7 @@ puzzles.sort((a, b) => a.w * a.h - b.w * b.h || (a.id < b.id ? -1 : 1));
 let poolUsed = 0;
 for (const p of puzzles) {
   const e = new Engine(p.h, p.w, p.rows, p.cols);
-  const bud = budgetFor(p.w * p.h, POOL_LINES - poolUsed);
+  const bud = budgetFor(p.w * p.h, WORK_POOL_LINES - poolUsed);
   const st = e.solveRoot(bud.lines, bud.nodes);
   poolUsed += e.stats.lineSolves;
   const g = e.grid() ?? e.partialGrid();
